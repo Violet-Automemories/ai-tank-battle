@@ -19,6 +19,7 @@ public:
     void LogEvent(const std::string& event);
     void LogDecision(int tankId, const std::string& source,
                      bool hasMove, Direction moveDir, bool shoot,
+                     bool hasAim, float aimAngleRad,
                      const std::string& reason);
 
     const std::string& FilePath() const { return filePath_; }

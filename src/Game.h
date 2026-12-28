@@ -10,6 +10,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace tb {
 
@@ -61,6 +62,7 @@ public:
     const Map& GetMap() const { return map_; }
     const Tank& GetTank(int tankId) const { return tanks_[tankId]; }
     const BulletPool& GetBullets() const { return bullets_; }
+    const std::vector<LaserBeam>& GetLasers() const { return lasers_; }
     const BattleLogger& GetLogger() const { return logger_; }
 
     static const char* ModeName(GameMode mode);
@@ -71,13 +73,16 @@ public:
     bool IsBaseAlive(Team owner) const;
 
     // 自测用：注入一颗普通子弹并只推进子弹模拟（不推进坦克与 AI）
-    bool DebugSpawnBullet(int cellX, int cellY, Direction dir, int ownerId);
+    bool DebugSpawnBullet(int cellX, int cellY, Vec2 dir, int ownerId);
     void DebugStepBullets(float dt);
 
 private:
-    void TryFire(Tank& t);
-    void TryUseSkill(int tankId);
+    bool TryFire(Tank& t);
+    bool TryUseSkill(int tankId);
+    void TryFireLaser(Tank& t);
+    void ApplyTankHit(Tank& target, int damage, int shooterId, const char* cause);
     void UpdateBullets(float dt);
+    void UpdateLasers(float dt);
     void SetResult(GameResult r, const std::string& reason);
     void Log(const std::string& msg);
     std::unique_ptr<IAiController> MakeAi(bool useModel, int tankId, const char* ruleName);
@@ -88,6 +93,7 @@ private:
     TankType tankTypes_[2] = {TankType::Striker, TankType::Striker};
     Tank tanks_[2];
     BulletPool bullets_;
+    std::vector<LaserBeam> lasers_;
     std::unique_ptr<IAiController> ai_[2];
 
     AiDecision lastDecision_[2];

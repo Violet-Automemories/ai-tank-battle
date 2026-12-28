@@ -4,6 +4,11 @@
 
 namespace tb {
 
+namespace {
+constexpr float kHistoryWindow = 2.25f;   // 保留略多于 2 秒的历史，供时间回溯选取
+constexpr float kHistoryStep = 0.05f;     // 20Hz 采样
+} // namespace
+
 void Tank::Reset(int newId, Team newTeam, int cx, int cy, Direction d, TankType newType) {
     id = newId;
     team = newTeam;
@@ -13,6 +18,7 @@ void Tank::Reset(int newId, Team newTeam, int cx, int cy, Direction d, TankType 
     cellX = cx;
     cellY = cy;
     dir = d;
+    aimAngle = DirAngle(d);
     pos = CellCenter(cx, cy);
 
     moving = false;
@@ -32,11 +38,15 @@ void Tank::Reset(int newId, Team newTeam, int cx, int cy, Direction d, TankType 
     skillCooldown = 0.0f;
     skillCooldownMax = spec.skillCooldown;
     skillActiveTimer = 0.0f;
-    piercingArmed = false;
+
+    history.clear();
+    historyClock = 0.0f;
+    historySampleTimer = 0.0f;
+    history.push_back({0.0f, cx, cy});
 
     hitFlash = 0.0f;
-    dashFxTimer = 0.0f;
-    dashFrom = pos;
+    rewindFxTimer = 0.0f;
+    rewindFrom = pos;
 
     shotsFired = 0;
     hits = 0;
@@ -64,7 +74,7 @@ RectF Tank::Bounds() const {
 
 float Tank::CurrentFireInterval() const {
     if (IsRapidFire()) {
-        return GetTankSpec(type).fireInterval * 0.35f;
+        return GetTankSpec(type).fireInterval * 0.32f;
     }
     return fireInterval;
 }
@@ -82,9 +92,20 @@ void Tank::Update(float dt, const Map& map, const Tank& other,
     if (skillCooldown > 0.0f) skillCooldown = std::max(0.0f, skillCooldown - dt);
     if (skillActiveTimer > 0.0f) skillActiveTimer = std::max(0.0f, skillActiveTimer - dt);
     if (hitFlash > 0.0f) hitFlash = std::max(0.0f, hitFlash - dt);
-    if (dashFxTimer > 0.0f) dashFxTimer = std::max(0.0f, dashFxTimer - dt);
+    if (rewindFxTimer > 0.0f) rewindFxTimer = std::max(0.0f, rewindFxTimer - dt);
 
     if (!alive) return;
+
+    // 记录最近 2 秒的位置历史（给 Chrono 的时间回溯用）
+    historyClock += dt;
+    historySampleTimer += dt;
+    if (historySampleTimer >= kHistoryStep) {
+        historySampleTimer = 0.0f;
+        history.push_back({historyClock, cellX, cellY});
+        while (history.size() > 1 && history.front().time < historyClock - kHistoryWindow) {
+            history.erase(history.begin());
+        }
+    }
 
     if (moving) {
         moveT += speed * dt / static_cast<float>(TILE);
@@ -123,7 +144,7 @@ void Tank::Update(float dt, const Map& map, const Tank& other,
 
 void Tank::TakeDamage(int damage) {
     if (!alive) return;
-    if (IsShielded()) return;   // 护盾期间免疫伤害
+    if (damage <= 0) return;
     hp = std::max(0, hp - damage);
     hitFlash = 0.18f;
     if (hp == 0) {

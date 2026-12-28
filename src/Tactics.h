@@ -6,23 +6,36 @@ namespace tb {
 
 class Game;
 
-// 一条射线（坦克当前所在格出发，沿某个方向）首先会命中的东西
+// 命中类型（用于 AI 判断瞄准目标）
 enum class RayKind {
-    Clear = 0,   // 一直通到地图边缘
-    Brick,       // 砖墙（会被一发子弹打掉）
-    Steel,       // 钢墙（内部钢墙反弹普通子弹，边界钢墙只吸收；穿甲弹可击穿内层钢墙）
+    Clear = 0,
+    Brick,
+    Steel,
     EnemyTank,
     EnemyBase,
     OwnBase
 };
 
-struct RayHit {
-    RayKind kind = RayKind::Clear;
-    int distance = 0;   // 距离目标的格数
+// 从 pointA 指向 pointB 的方位角（弧度，0=右，pi/2=下；值域 [-pi, pi]）
+float BearingRadians(Vec2 from, Vec2 to);
+
+// 方位角转成 0..360 度（0=右/东，90=下/南，180=左/西，270=上/北）
+float BearingDegrees(Vec2 from, Vec2 to);
+
+// 从 from 到 to 做线段采样，判断中间是否被砖墙/钢墙/基地挡住（360° 瞄准用）
+struct LineOfSight {
+    bool clear = false;
+    const char* blocker = "none";   // "brick" / "steel" / "base" / "out_of_bounds"
+    float distancePx = 0.0f;        // 被挡住的位置距离起点的像素
 };
 
-// 从 shooterId 所在格朝 d 方向扫描，返回第一件会被命中的对象
-RayHit TraceRay(const Game& game, int shooterId, Direction d);
+// targetIsBase=true 且 (targetCellX,targetCellY) 指向敌方基地格时，基地本身不算阻挡
+LineOfSight CheckLineOfSight(const Game& game, int shooterId, Vec2 target,
+                             bool targetIsBase = false,
+                             int targetCellX = -1, int targetCellY = -1);
+
+// 找当前是否有清晰的直线射击目标：优先敌方基地（一发获胜），其次敌方坦克
+bool FindBestShotAngle(const Game& game, int selfId, float& outAngleRad, RayKind& outKind);
 
 // 最短路径建议（Dijkstra：空地 1，砖墙 6，钢墙/基地不可通行）
 struct PathAdvice {

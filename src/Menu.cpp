@@ -86,12 +86,51 @@ void DrawTextCentered(const char* text, float cx, int y, int fontSize, Color col
     DrawText(text, static_cast<int>(cx - w / 2.0f), y, fontSize, color);
 }
 
-void DrawTankIcon(float cx, float cy, Color color) {
-    DrawRectangle(static_cast<int>(cx - 11), static_cast<int>(cy - 11), 22, 22, color);
-    DrawRectangleLines(static_cast<int>(cx - 11), static_cast<int>(cy - 11), 22, 22, {15, 18, 26, 255});
-    DrawLineEx({cx, cy}, {cx, cy - 16.0f}, 4.0f, {235, 240, 250, 255});
-    DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 5.0f, {240, 245, 252, 255});
-    DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 3.0f, color);
+Color MenuTypeColor(TankType type) {
+    switch (type) {
+        case TankType::Striker: return {242, 158, 64, 255};
+        case TankType::Bulwark: return {86, 196, 150, 255};
+        case TankType::Prism:   return {72, 196, 255, 255};
+        case TankType::Chrono:  return {174, 116, 255, 255};
+        default: return kText;
+    }
+}
+
+void DrawTankIcon(float cx, float cy, TankType type) {
+    Color color = MenuTypeColor(type);
+    Vector2 center{cx, cy};
+    switch (type) {
+        case TankType::Striker: {
+            DrawRectangle(static_cast<int>(cx - 10), static_cast<int>(cy - 9), 20, 18, color);
+            DrawRectangleLines(static_cast<int>(cx - 10), static_cast<int>(cy - 9), 20, 18, {15, 18, 26, 255});
+            DrawLineEx({cx - 4.5f, cy - 4}, {cx - 4.5f, cy - 17}, 2.4f, {235, 240, 250, 255});
+            DrawLineEx({cx + 4.5f, cy - 4}, {cx + 4.5f, cy - 17}, 2.4f, {235, 240, 250, 255});
+            DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 4.0f, {240, 245, 252, 255});
+            break;
+        }
+        case TankType::Bulwark: {
+            DrawPoly(center, 6, 11.5f, 0.0f, color);
+            DrawPolyLinesEx(center, 6, 11.5f, 0.0f, 1.5f, {15, 18, 26, 255});
+            DrawLineEx({cx, cy}, {cx, cy - 16.0f}, 5.0f, {235, 240, 250, 255});
+            DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 4.0f, {240, 245, 252, 255});
+            break;
+        }
+        case TankType::Prism: {
+            DrawTriangle(Vector2{cx, cy - 14}, Vector2{cx - 11, cy + 9}, Vector2{cx + 11, cy + 9}, color);
+            DrawLineEx({cx, cy}, {cx, cy - 19.0f}, 2.0f, {235, 240, 250, 255});
+            DrawCircle(static_cast<int>(cx), static_cast<int>(cy + 1), 3.2f, {240, 245, 252, 255});
+            break;
+        }
+        case TankType::Chrono: {
+            DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 9.5f, color);
+            DrawCircleLines(static_cast<int>(cx), static_cast<int>(cy), 12.5f, {235, 238, 248, 255});
+            DrawLineEx({cx, cy}, {cx, cy - 16.0f}, 2.4f, {235, 240, 250, 255});
+            DrawCircle(static_cast<int>(cx), static_cast<int>(cy), 3.4f, {240, 245, 252, 255});
+            break;
+        }
+        default:
+            break;
+    }
 }
 
 } // namespace
@@ -158,7 +197,7 @@ void MenuController::Draw(const MenuState& state) const {
 
     // 标题
     DrawText("AI TANK BATTLE", 42, 30, 46, kText);
-    DrawText("C++17 / Raylib  |  DeepSeek Hybrid AI  |  Active Skills  |  Steel Ricochet",
+    DrawText("C++17 / Raylib  |  DeepSeek Hybrid AI  |  360 AIM  |  PIP HP  |  5-BOUNCE RICOCHET",
              46, 88, 14, kDim);
     DrawRectangle(44, 114, 1064, 1, kBorder);
 
@@ -200,8 +239,8 @@ void MenuController::Draw(const MenuState& state) const {
                       static_cast<int>(r.w), static_cast<int>(r.h), bg);
         DrawRectangleLinesEx({r.x, r.y, r.w, r.h}, selected ? 2.0f : 1.0f, border);
 
-        DrawTankIcon(r.x + 28, r.y + 30, selected ? kBlue : Color{100, 112, 138, 255});
-        DrawText(spec.name, static_cast<int>(r.x) + 52, static_cast<int>(r.y) + 14, 20, kText);
+        DrawTankIcon(r.x + 36, r.y + 38, static_cast<TankType>(i));
+        DrawText(spec.name, static_cast<int>(r.x) + 66, static_cast<int>(r.y) + 14, 20, kText);
         if (selected) {
             const char* tag = "SELECTED";
             int tw = MeasureText(tag, 10);
@@ -209,7 +248,7 @@ void MenuController::Draw(const MenuState& state) const {
         }
 
         char statBuf[96];
-        std::snprintf(statBuf, sizeof(statBuf), "HP %d   SPD %d   ROF %.2f",
+        std::snprintf(statBuf, sizeof(statBuf), "HP %d PIPS   SPD %d   ROF %.2f",
                       spec.maxHp, static_cast<int>(spec.speed), spec.fireInterval);
         DrawText(statBuf, static_cast<int>(r.x) + 14, static_cast<int>(r.y) + 58, 10, kDim);
 
@@ -251,7 +290,7 @@ void MenuController::Draw(const MenuState& state) const {
     DrawTextCentered("START BATTLE", sr.x + sr.w / 2.0f, static_cast<int>(sr.y) + 13, 20,
                      {20, 22, 30, 255});
 
-    DrawText("Click to select  |  ENTER / SPACE to start  |  In game: WASD move, SPACE fire, Q skill",
+    DrawText("Click to select  |  ENTER / SPACE to start  |  In game: WASD move, MOUSE aim, LMB fire, Q/RMB skill",
              44, 616, 10, kDim);
 
     EndDrawing();

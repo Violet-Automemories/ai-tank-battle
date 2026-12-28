@@ -1,6 +1,8 @@
 #include "Tactics.h"
 #include "Game.h"
 
+#include <algorithm>
+#include <cmath>
 #include <queue>
 #include <vector>
 
@@ -32,47 +34,88 @@ Direction StepDirection(int fx, int fy, int tx, int ty) {
 
 } // namespace
 
-RayHit TraceRay(const Game& game, int shooterId, Direction d) {
+float BearingRadians(Vec2 from, Vec2 to) {
+    return std::atan2(to.y - from.y, to.x - from.x);
+}
+
+float BearingDegrees(Vec2 from, Vec2 to) {
+    return AngleDegrees(BearingRadians(from, to));
+}
+
+LineOfSight CheckLineOfSight(const Game& game, int shooterId, Vec2 target,
+                             bool targetIsBase, int targetCellX, int targetCellY) {
+    LineOfSight los;
     const Tank& self = game.GetTank(shooterId);
-    const Tank& enemy = game.GetTank(1 - shooterId);
     const Map& map = game.GetMap();
 
-    RayHit hit;
-    int x = self.cellX + DirDx(d);
-    int y = self.cellY + DirDy(d);
-    int step = 1;
-    while (map.InBounds(x, y)) {
-        if (enemy.alive && enemy.OccupiesCell(x, y)) {
-            hit.kind = RayKind::EnemyTank;
-            hit.distance = step;
-            return hit;
-        }
-        Tile t = map.Get(x, y);
-        if (t == Tile::Brick) {
-            hit.kind = RayKind::Brick;
-            hit.distance = step;
-            return hit;
-        }
-        if (t == Tile::Steel) {
-            hit.kind = RayKind::Steel;
-            hit.distance = step;
-            return hit;
-        }
-        if (t == Tile::BaseBlue || t == Tile::BaseRed) {
-            Team owner = (t == Tile::BaseBlue) ? Team::Blue : Team::Red;
-            hit.kind = (owner == self.team) ? RayKind::OwnBase : RayKind::EnemyBase;
-            hit.distance = step;
-            return hit;
-        }
-        x += DirDx(d);
-        y += DirDy(d);
-        ++step;
+    Vec2 from = self.pos;
+    Vec2 delta = target - from;
+    float dist = Length(delta);
+    if (dist < 0.5f) {
+        los.clear = true;
+        return los;
     }
 
-    // 地图外围是钢墙，正常不会走到这里；保留 Clear 作为边界保护
-    hit.kind = RayKind::Clear;
-    hit.distance = step;
-    return hit;
+    const float step = 3.0f;
+    int steps = std::max(1, static_cast<int>(dist / step));
+    for (int i = 1; i <= steps; ++i) {
+        float t = static_cast<float>(i) / static_cast<float>(steps);
+        Vec2 p{from.x + delta.x * t, from.y + delta.y * t};
+        if (p.x < 0.0f || p.x >= MAP_W || p.y < 0.0f || p.y >= MAP_H) {
+            los.clear = false;
+            los.blocker = "out_of_bounds";
+            los.distancePx = dist * t;
+            return los;
+        }
+        int cx = static_cast<int>(p.x / TILE);
+        int cy = static_cast<int>(p.y / TILE);
+        Tile tile = map.Get(cx, cy);
+        if (tile == Tile::Empty) continue;
+        if ((tile == Tile::BaseBlue || tile == Tile::BaseRed) &&
+            targetIsBase && cx == targetCellX && cy == targetCellY) {
+            continue;   // 这就是我们要打的敌方基地
+        }
+        los.clear = false;
+        los.distancePx = dist * t;
+        if (tile == Tile::Brick) los.blocker = "brick";
+        else if (tile == Tile::Steel) los.blocker = "steel";
+        else los.blocker = "base";
+        return los;
+    }
+
+    los.clear = true;
+    los.blocker = "none";
+    los.distancePx = dist;
+    return los;
+}
+
+bool FindBestShotAngle(const Game& game, int selfId, float& outAngleRad, RayKind& outKind) {
+    const Tank& self = game.GetTank(selfId);
+    const Tank& enemy = game.GetTank(1 - selfId);
+
+    // 1) 先看敌方基地：打掉直接获胜
+    if (game.IsBaseAlive(enemy.team)) {
+        int bx = 0, by = 0;
+        game.GetBaseCell(enemy.team, bx, by);
+        Vec2 basePos = Tank::CellCenter(bx, by);
+        LineOfSight los = CheckLineOfSight(game, selfId, basePos, true, bx, by);
+        if (los.clear) {
+            outAngleRad = BearingRadians(self.pos, basePos);
+            outKind = RayKind::EnemyBase;
+            return true;
+        }
+    }
+
+    // 2) 再看敌方坦克
+    if (enemy.alive) {
+        LineOfSight los = CheckLineOfSight(game, selfId, enemy.pos, false);
+        if (los.clear) {
+            outAngleRad = BearingRadians(self.pos, enemy.pos);
+            outKind = RayKind::EnemyTank;
+            return true;
+        }
+    }
+    return false;
 }
 
 PathAdvice ComputePathAdvice(const Game& game, int selfId, int targetX, int targetY,
@@ -152,6 +195,13 @@ PathAdvice ComputePathAdvice(const Game& game, int selfId, int targetX, int targ
 
     advice.reachable = true;
     advice.steps = dist[reachedY][reachedX];
+
+    // 起点本身就是“目标相邻格”：无需移动
+    if (reachedX == self.cellX && reachedY == self.cellY) {
+        advice.firstDir = StepDirection(self.cellX, self.cellY, targetX, targetY);
+        advice.nextIsBrick = false;
+        return advice;
+    }
 
     int stepX = reachedX;
     int stepY = reachedY;

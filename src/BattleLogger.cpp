@@ -69,13 +69,19 @@ void BattleLogger::LogEvent(const std::string& event) {
 
 void BattleLogger::LogDecision(int tankId, const std::string& source,
                                bool hasMove, Direction moveDir, bool shoot,
+                               bool hasAim, float aimAngleRad,
                                const std::string& reason) {
     if (!out_.is_open()) return;
-    out_ << "[DECISION] tank=" << tankId
+    std::ostringstream line;
+    line << "[DECISION] tank=" << tankId
          << " source=" << source
-         << " move=" << (hasMove ? DirName(moveDir) : "None")
-         << " shoot=" << (shoot ? 1 : 0)
+         << " move=" << (hasMove ? DirName(moveDir) : "None");
+    if (hasAim) {
+        line << " aim=" << std::fixed << std::setprecision(1) << AngleDegrees(aimAngleRad);
+    }
+    line << " shoot=" << (shoot ? 1 : 0)
          << " reason=\"" << reason << "\"\n";
+    out_ << line.str();
     out_.flush();
 }
 

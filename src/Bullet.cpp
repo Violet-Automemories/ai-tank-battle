@@ -8,20 +8,19 @@ void BulletPool::Clear() {
     }
 }
 
-Bullet* BulletPool::Spawn(Vec2 pos, Direction dir, int ownerId, int team,
-                          int damage, bool piercing, int bouncesLeft) {
+Bullet* BulletPool::Spawn(Vec2 pos, Vec2 dir, int ownerId, int team,
+                          int damage, int bouncesLeft) {
     for (auto& b : bullets_) {
         if (!b.active) {
             b = Bullet{};
             b.active = true;
             b.pos = pos;
-            b.dir = dir;
+            b.dir = Normalize(dir);
             b.ownerId = ownerId;
             b.team = team;
-            b.speed = 360.0f;
-            b.radius = 3.0f;
+            b.speed = 380.0f;
+            b.radius = 3.2f;
             b.damage = damage;
-            b.piercing = piercing;
             b.bouncesLeft = bouncesLeft;
             return &b;
         }

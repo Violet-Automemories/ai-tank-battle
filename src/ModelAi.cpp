@@ -9,6 +9,8 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <iomanip>
 #include <mutex>
 #include <sstream>
 #include <thread>
@@ -19,33 +21,40 @@ namespace tb {
 namespace {
 
 const char* kSystemPrompt = R"TXT(You are the commander AI of one tank in a real-time 2D grid battle. Reply with ONLY one valid JSON object, no markdown:
-{"move":"up|down|left|right|none","shoot":true|false,"skill":true|false,"reason":"short English, max 12 words"}
+{"move":"up|down|left|right|none","aim":0-359,"shoot":true|false,"skill":true|false,"reason":"short English, max 12 words"}
 
-EXECUTOR (read carefully)
-- Your command is executed immediately, and the local executor keeps repeating your last command while you are thinking, so the tank does NOT stop between replies.
-- A reflex layer automatically fires when your current facing already points at the enemy tank, the enemy base, or a brick you are digging, and it triggers your active skill when a shot is available.
-- To turn toward a target and shoot, output move=<that direction> and shoot=true in the SAME reply: the tank turns first and then fires in the new facing.
-- While you are still waiting for a reply, the local executor drives with a rule-based reflex so the tank never idles.
+AIMING (360-degree turret, independent from the hull)
+- "aim" is the turret angle in degrees, 0=right/east, 90=down/south, 180=left/west, 270=up/north. Any angle 0-359 is allowed (e.g. 45 points down-right).
+- The turret can aim and fire while the hull is moving. "move" controls the hull (grid movement), "aim" controls the turret; they are independent in the SAME reply.
+- Bullets fly at any angle and can hit anything not protected by cover; they do NOT pass through brick walls, steel walls, tanks or bases.
 
-ACTIVE SKILL
-- Each tank has one active skill with a cooldown. The user prompt states YOUR TANK MODEL, SKILL name/effect, and whether it is READY or cooling down.
-- Skill effects: RAPID FIRE (2.5s faster shooting), ENERGY SHIELD (3.0s invulnerable), DASH (teleport up to 3 cells forward), PIERCING SHELL (next shot deals 50 damage and pierces walls).
-- Set "skill":true when the skill is READY and useful: during a fight, when you have a shot at the enemy tank/base, or when DASH helps close distance along your route. Otherwise set false.
-- Never waste PIERCING SHELL on a brick wall or empty lane: save it for a shot at the enemy tank or enemy base. Do not waste RAPID FIRE or ENERGY SHIELD when no enemy is near.
+EXECUTOR
+- Your command is repeated while you think, so the tank does not stop between replies.
+- A reflex layer automatically aims and fires when there is a clear line to the enemy base or enemy tank; it keeps your "move" instruction, so you can move and shoot at the same time.
+- If you move toward a brick cell, the reflex layer aims at that brick and digs it.
+
+ACTIVE SKILL (each tank has ONE fixed skill; set "skill":true to use it when READY)
+- STRIKER (4 HP, fast): RAPID FIRE = 2.5s ultra-fast fire, cooldown 12s. Use in a fight or when close.
+- BULWARK (6 HP, slow heavy armor): MIRROR BARRIER = 3s circular barrier that reflects enemy bullets back (bounced bullets can hurt anyone), cooldown 15s. Use when under fire, close to enemy, or low HP.
+- PRISM (4 HP, laser): REFRACT LASER = fires a 2-damage laser this frame instead of a normal shot; the laser reflects off steel walls up to 5 times and is blocked by the enemy barrier, cooldown 10s. Use only when you have a clear line to an enemy tank or the enemy base.
+- CHRONO (3 HP, fastest): TIME REWIND = teleport back to your position 2 seconds ago, cooldown 12s. Use when low HP (ideally after you have moved, so the old position is different) to escape.
+- Never set "skill":true while it is cooling down (wasted). The prompt says READY or cooling.
 
 GAME RULES
 - Map: 25 columns (x=0..24, left to right) x 19 rows (y=0..18, top to bottom).
-- Map symbols: '.' empty, '#' brick wall (one bullet destroys it), 'S' steel wall (interior steel RICOCHETs normal bullets up to 2 times; the perimeter edge absorbs bullets and they do NOT come back), 'B' blue base, 'R' red base. Tanks are not drawn on the map.
-- "move": if the tank faces another way it turns in place first; if already facing that way it drives forward one cell (about 0.27s) unless blocked by a wall, a base or the enemy tank. "none" holds position.
-- "shoot": fire in the tank's facing direction when reload is ready (each tank has its own fire interval, at most its bullet limit alive). Bullets fly straight and hit the first brick wall, tank or base on the line. A bullet can destroy your own base, so NEVER shoot toward your own base.
-- Victory: destroy the enemy tank or enemy base. Defeat: your tank or your base is destroyed. Time limit 180s.
+- Map symbols: '.' empty, '#' brick wall (one hit destroys it), 'S' steel wall. Every steel wall, INCLUDING the outer border, RICOCHETS bullets; each bullet bounces at most 5 times, then the next steel hit absorbs it.
+- After a bullet bounces off steel or a barrier it can hurt ANY tank, including its shooter. Never shoot at a steel wall if the ricochet could come back to you or your own base.
+- Each tank has separate grid HP called pips: normal bullet = 1 pip, laser = 2 pips. STRIKER 4, BULWARK 6, PRISM 4, CHRONO 3.
+- "move": grid movement one cell; if the hull faces another way it turns first, then drives. "none" holds position.
+- "shoot": fires when reload is ready, limited by the number of un-bounced direct bullets alive (max 2; more during RAPID FIRE).
+- Victory: destroy the enemy tank or enemy base. Defeat: your tank or base is destroyed. Time limit 180s.
 
 HOW TO WIN
-1. If the advisor says you can hit the enemy tank, face it and shoot NOW.
-2. If you can hit the enemy base, destroy it NOW (instant win).
-3. Otherwise take the shortest route from the advisor; if the next cell is a brick, keep shooting to dig through it.
-4. Use your active skill when READY in combat; a good skill often decides a close duel.
-5. Never sit still for long. Keep moving toward a target, and avoid facing your own base.)TXT";
+1. If the advisor says you can hit the enemy base, set that exact aim and shoot=true NOW (instant win).
+2. If you can hit the enemy tank, set that exact aim and shoot=true NOW, and keep moving to dodge.
+3. Otherwise follow the advisor route; keep aim pointed at the route or the next brick.
+4. Use your fixed skill at the right moment. STRIKER/BULWARK want a fight; PRISM wants a clear line; CHRONO wants to escape when low.
+5. Never sit still for long. Never aim at your own base.)TXT";
 
 std::string ToLower(std::string s) {
     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
@@ -101,27 +110,6 @@ const char* TileWord(Tile t) {
     }
 }
 
-std::string DescribeRay(const Game& game, int shooterId, Direction d) {
-    const Tank& self = game.GetTank(shooterId);
-    RayHit hit = TraceRay(game, shooterId, d);
-    switch (hit.kind) {
-        case RayKind::EnemyTank:
-            return "ENEMY TANK at distance " + std::to_string(hit.distance);
-        case RayKind::EnemyBase:
-            return "ENEMY BASE at distance " + std::to_string(hit.distance) + " (WIN SHOT)";
-        case RayKind::OwnBase:
-            return "OWN BASE at distance " + std::to_string(hit.distance) + " (DO NOT FIRE!)";
-        case RayKind::Brick:
-            return "brick wall at distance " + std::to_string(hit.distance) + " (shootable)";
-        case RayKind::Steel:
-            return "interior steel wall at distance " + std::to_string(hit.distance) +
-                   " (bounces normal bullets; edge bullets do not return)";
-        default:
-            (void)self;
-            return "clear to map edge";
-    }
-}
-
 std::string AdjacentSummary(const Game& game, int selfId, Direction d) {
     const Tank& self = game.GetTank(selfId);
     const Tank& enemy = game.GetTank(1 - selfId);
@@ -143,8 +131,12 @@ std::string ActiveBulletSummary(const Game& game) {
         int bx = static_cast<int>(b.pos.x / TILE);
         int by = static_cast<int>(b.pos.y / TILE);
         oss << (b.team == 0 ? "BLUE" : "RED")
-            << " bullet dir=" << DirName(b.dir)
-            << " cell=(" << bx << "," << by << ")";
+            << " bullet owner=" << b.ownerId
+            << " angle=" << std::fixed << std::setprecision(1)
+            << AngleDegrees(std::atan2(b.dir.y, b.dir.x))
+            << " cell=(" << bx << "," << by << ")"
+            << " bounces_left=" << b.bouncesLeft
+            << (b.reflected ? " reflected" : "");
         ++count;
         if (count >= 8) {
             oss << "; ...";
@@ -181,31 +173,36 @@ std::string DescribeRoute(const char* name, const PathAdvice& p) {
     return oss.str();
 }
 
-const Direction kDirs[4] = {Direction::Up, Direction::Right,
-                            Direction::Down, Direction::Left};
+std::string DescribeLos(const char* name, const LineOfSight& los) {
+    std::ostringstream oss;
+    oss << name << ": LOS=";
+    if (los.clear) {
+        oss << "clear";
+    } else {
+        oss << "blocked_by_" << los.blocker << " at " << static_cast<int>(los.distancePx) << "px";
+    }
+    return oss.str();
+}
 
-// 反射层：找当前是否能立刻打到敌方基地（优先）或敌方坦克
-bool FindBestShot(const Game& game, int selfId, Direction& outDir, RayKind& outKind) {
-    bool foundTank = false;
-    Direction tankDir = Direction::Up;
-    for (int k = 0; k < 4; ++k) {
-        RayHit hit = TraceRay(game, selfId, kDirs[k]);
-        if (hit.kind == RayKind::EnemyBase) {
-            outDir = kDirs[k];
-            outKind = RayKind::EnemyBase;
-            return true;   // 打基地直接获胜，最高优先级
-        }
-        if (hit.kind == RayKind::EnemyTank && !foundTank) {
-            foundTank = true;
-            tankDir = kDirs[k];
+bool ExtractAim(const std::string& content, float& outRad) {
+    double value = 0.0;
+    bool ok = ExtractNumberField(content, "aim", value);
+    if (!ok) ok = ExtractNumberField(content, "aim_angle", value);
+    if (!ok) {
+        std::string s;
+        if (ExtractStringField(content, "aim", s) || ExtractStringField(content, "aim_angle", s)) {
+            const char* begin = s.c_str();
+            char* end = nullptr;
+            double v = std::strtod(begin, &end);
+            if (end != begin) {
+                value = v;
+                ok = true;
+            }
         }
     }
-    if (foundTank) {
-        outDir = tankDir;
-        outKind = RayKind::EnemyTank;
-        return true;
-    }
-    return false;
+    if (!ok) return false;
+    outRad = NormalizeAngle(static_cast<float>(value) * kDegToRad);
+    return true;
 }
 
 bool ParseDecisionContent(const std::string& content, AiDecision& out, std::string& error) {
@@ -234,6 +231,12 @@ bool ParseDecisionContent(const std::string& content, AiDecision& out, std::stri
     } else {
         error = "invalid move: " + SanitizeAscii(moveStr, 24);
         return false;
+    }
+
+    float aimRad = 0.0f;
+    if (ExtractAim(content, aimRad)) {
+        out.hasAim = true;
+        out.aimAngle = aimRad;
     }
 
     bool shoot = false;
@@ -311,27 +314,31 @@ std::string ModelAi::BuildUserPrompt(const Game& game, int selfId) const {
     const TankSpec& selfSpec = GetTankSpec(self.type);
     const TankSpec& enemySpec = GetTankSpec(enemy.type);
     oss << "YOUR TANK: " << selfSpec.name << " cell=(" << self.cellX << "," << self.cellY << ")"
-        << " facing=" << DirName(self.dir)
+        << " hull_facing=" << DirName(self.dir)
+        << " aim_deg=" << std::fixed << std::setprecision(1) << AngleDegrees(self.aimAngle)
         << " moving=" << (self.moving ? "yes" : "no")
-        << " hp=" << self.hp << "/" << self.maxHp
+        << " hp_pips=" << self.hp << "/" << self.maxHp
         << " alive=" << (self.alive ? "yes" : "no")
         << " reload_ready=" << (reloadReady ? "yes" : "no")
-        << " active_bullets=" << ownBullets << "/" << self.CurrentMaxActiveBullets() << "\n";
+        << " active_direct_bullets=" << ownBullets << "/" << self.CurrentMaxActiveBullets()
+        << "\n";
     oss << "YOUR SKILL: " << selfSpec.skillName << " (" << selfSpec.skillDesc << ")"
         << " status=" << (self.skillCooldown <= 0.0f
                               ? std::string("READY")
                               : ("cooling " + std::to_string(static_cast<int>(self.skillCooldown * 10) / 10.0) + "s"))
-        << (self.skillActiveTimer > 0.0f ? " ACTIVE" : "")
-        << (self.piercingArmed ? " ARMED" : "") << "\n";
+        << (self.skillActiveTimer > 0.0f
+                ? (" ACTIVE " + std::to_string(static_cast<int>(self.skillActiveTimer * 10) / 10.0) + "s left")
+                : "")
+        << "\n";
 
     oss << "ENEMY TANK: " << enemySpec.name << " cell=(" << enemy.cellX << "," << enemy.cellY << ")"
-        << " facing=" << DirName(enemy.dir)
-        << " moving=" << (enemy.moving ? "yes" : "no")
-        << " hp=" << enemy.hp << "/" << enemy.maxHp
+        << " hp_pips=" << enemy.hp << "/" << enemy.maxHp
         << " alive=" << (enemy.alive ? "yes" : "no")
         << " skill=" << enemySpec.skillName
         << " status=" << (enemy.skillCooldown <= 0.0f ? "READY" : "cooling")
-        << (enemy.skillActiveTimer > 0.0f ? " ACTIVE" : "") << "\n";
+        << (enemy.skillActiveTimer > 0.0f ? " ACTIVE" : "")
+        << ((enemy.type == TankType::Bulwark && enemy.HasBarrier()) ? " BARRIER_UP" : "")
+        << "\n";
 
     oss << "YOUR BASE: " << TeamName(self.team) << " base at ("
         << (selfIsBlue ? blueBaseX : redBaseX) << ","
@@ -346,82 +353,98 @@ std::string ModelAi::BuildUserPrompt(const Game& game, int selfId) const {
         << "down=" << AdjacentSummary(game, selfId, Direction::Down) << ", "
         << "left=" << AdjacentSummary(game, selfId, Direction::Left) << "\n";
 
-    const Direction dirs[4] = {Direction::Up, Direction::Right, Direction::Down, Direction::Left};
+    // ---------- 360° 瞄准信息 ----------
+    const bool baseAlive = game.IsBaseAlive(enemy.team);
+    const Vec2 basePos = Tank::CellCenter(enemyBaseX, enemyBaseY);
+    const float baseBearing = BearingDegrees(self.pos, basePos);
+    const float baseDist = Length(basePos - self.pos);
+    const LineOfSight baseLos = CheckLineOfSight(game, selfId, basePos, true, enemyBaseX, enemyBaseY);
 
-    RayHit selfRays[4];
-    RayHit enemyRays[4];
-    for (int k = 0; k < 4; ++k) {
-        selfRays[k] = TraceRay(game, selfId, dirs[k]);
-        enemyRays[k] = TraceRay(game, 1 - selfId, dirs[k]);
-    }
+    const float tankBearing = enemy.alive ? BearingDegrees(self.pos, enemy.pos) : 0.0f;
+    const float tankDist = enemy.alive ? Length(enemy.pos - self.pos) : 0.0f;
+    const LineOfSight tankLos = enemy.alive
+        ? CheckLineOfSight(game, selfId, enemy.pos, false)
+        : LineOfSight{};
 
-    // ---------- 本地战术顾问：射线 + 最短路径 + 当前最佳指令 ----------
-    bool canHitTank = false;
-    bool canHitBase = false;
-    Direction hitTankDir = Direction::Up;
-    Direction hitBaseDir = Direction::Up;
-    for (int k = 0; k < 4; ++k) {
-        if (selfRays[k].kind == RayKind::EnemyTank && !canHitTank) {
-            canHitTank = true;
-            hitTankDir = dirs[k];
-        }
-        if (selfRays[k].kind == RayKind::EnemyBase && !canHitBase) {
-            canHitBase = true;
-            hitBaseDir = dirs[k];
-        }
-    }
+    oss << "TARGETING (360-degree turret; aim deg: 0=right, 90=down, 180=left, 270=up):\n";
+    oss << "- enemy_tank: bearing=" << std::fixed << std::setprecision(1) << tankBearing
+        << " deg, dist=" << static_cast<int>(tankDist) << "px, " << DescribeLos("enemy_tank", tankLos) << "\n";
+    oss << "- enemy_base: bearing=" << std::fixed << std::setprecision(1) << baseBearing
+        << " deg, dist=" << static_cast<int>(baseDist) << "px, " << DescribeLos("enemy_base", baseLos) << "\n";
+    oss << "- your current aim=" << std::fixed << std::setprecision(1)
+        << AngleDegrees(self.aimAngle) << " deg\n";
 
+    // ---------- 本地战术顾问：360° 清晰射击线 + 最短路径 + 当前最佳指令 ----------
     PathAdvice tankPath;
     if (enemy.alive) {
         tankPath = ComputePathAdvice(game, selfId, enemy.cellX, enemy.cellY, false);
     }
     PathAdvice basePath;
-    if (game.IsBaseAlive(enemy.team)) {
+    if (baseAlive) {
         basePath = ComputePathAdvice(game, selfId, enemyBaseX, enemyBaseY, true);
     }
 
-    oss << "LOCAL TACTICAL ADVISOR (deterministic scout report; you make the final call):\n";
-    oss << "- your rays: ";
-    for (int k = 0; k < 4; ++k) {
-        if (k > 0) oss << "; ";
-        oss << DirName(dirs[k]) << " -> " << DescribeRay(game, selfId, dirs[k]);
-    }
-    oss << "\n- enemy rays: ";
-    for (int k = 0; k < 4; ++k) {
-        if (k > 0) oss << "; ";
-        oss << DirName(dirs[k]) << " -> " << DescribeRay(game, 1 - selfId, dirs[k]);
-    }
-    oss << "\n- " << DescribeRoute("enemy_tank", tankPath) << "\n";
-    oss << "- " << DescribeRoute("enemy_base", basePath) << "\n";
+    float shotAngle = 0.0f;
+    RayKind shotKind = RayKind::Clear;
+    const bool hasShot = FindBestShotAngle(game, selfId, shotAngle, shotKind);
+    const bool shotIsBase = (shotKind == RayKind::EnemyBase);
 
-    // 给出一个明确的“当下最佳指令”建议，减少模型在长文本里迷失
+    const int enemyDist = std::abs(enemy.cellX - self.cellX) + std::abs(enemy.cellY - self.cellY);
+    const bool lowHp = self.hp * 2 <= self.maxHp;
     const bool skillReady = self.skillCooldown <= 0.0f && self.alive;
-    const bool skillForCombat = canHitTank || canHitBase;
-    oss << "- ADVISOR SUGGESTION: ";
-    std::string skillSuffix = "";
-    if (skillReady && skillForCombat) {
-        skillSuffix = " skill=true";
-    } else if (skillReady && self.type == TankType::Scout && !self.moving &&
-               ((tankPath.reachable && tankPath.firstDir == self.dir && tankPath.steps >= 4) ||
-                (basePath.reachable && basePath.firstDir == self.dir && basePath.steps >= 4))) {
-        skillSuffix = " skill=true";
+
+    bool skillUseful = false;
+    switch (self.type) {
+        case TankType::Striker:
+            skillUseful = enemy.alive && (hasShot || enemyDist <= 6);
+            break;
+        case TankType::Bulwark:
+            skillUseful = enemy.alive && (hasShot || enemyDist <= 6 || lowHp);
+            break;
+        case TankType::Prism:
+            skillUseful = hasShot;
+            break;
+        case TankType::Chrono:
+            skillUseful = enemy.alive && lowHp;
+            break;
+        default:
+            break;
     }
-    if (canHitTank) {
-        oss << "move=" << DirName(hitTankDir) << " shoot=true" << skillSuffix
-            << "  (enemy tank in line, "
-            << (hitTankDir == self.dir ? "already facing, fire now" : "turn then fire") << ")\n";
-    } else if (canHitBase) {
-        oss << "move=" << DirName(hitBaseDir) << " shoot=true" << skillSuffix
-            << "  (enemy base in line, "
-            << (hitBaseDir == self.dir ? "already facing, win shot now" : "turn then fire") << ")\n";
-    } else if (basePath.reachable && (!tankPath.reachable || basePath.steps <= tankPath.steps)) {
-        oss << "move=" << DirName(basePath.firstDir)
-            << " shoot=" << (basePath.nextIsBrick ? "true" : "false") << skillSuffix
-            << "  (shortest to enemy base, " << basePath.steps << " steps)\n";
+    const bool wantSkill = skillReady && skillUseful;
+    const std::string skillSuffix = wantSkill ? " skill=true" : (skillReady ? " skill=false" : "");
+
+    oss << "LOCAL TACTICAL ADVISOR (deterministic scout report; you make the final call):\n";
+    oss << "- " << DescribeRoute("enemy_tank", tankPath) << "\n";
+    oss << "- " << DescribeRoute("enemy_base", basePath) << "\n";
+    oss << "- ADVISOR SUGGESTION: ";
+
+    if (hasShot) {
+        oss << "aim=" << std::fixed << std::setprecision(1) << AngleDegrees(shotAngle)
+            << " shoot=true" << skillSuffix
+            << "  (" << (shotIsBase ? "enemy base in line: WIN SHOT NOW"
+                                    : "enemy tank in line: aim & fire, you may also move")
+            << ", your current aim=" << AngleDegrees(self.aimAngle) << ")\n";
+    } else if (baseAlive && basePath.reachable &&
+               (!enemy.alive || !tankPath.reachable || basePath.steps <= tankPath.steps)) {
+        int nx = self.cellX + DirDx(basePath.firstDir);
+        int ny = self.cellY + DirDy(basePath.firstDir);
+        float aimDeg = basePath.nextIsBrick
+            ? BearingDegrees(self.pos, Tank::CellCenter(nx, ny))
+            : AngleDegrees(DirAngle(basePath.firstDir));
+        oss << "move=" << DirName(basePath.firstDir) << " aim=" << std::fixed << std::setprecision(1)
+            << aimDeg << " shoot=" << (basePath.nextIsBrick ? "true" : "false") << skillSuffix
+            << "  (shortest to enemy base, " << basePath.steps << " steps, "
+            << (basePath.nextIsBrick ? "dig brick ahead" : "open next cell") << ")\n";
     } else if (tankPath.reachable) {
-        oss << "move=" << DirName(tankPath.firstDir)
-            << " shoot=" << (tankPath.nextIsBrick ? "true" : "false") << skillSuffix
-            << "  (shortest to enemy tank, " << tankPath.steps << " steps)\n";
+        int nx = self.cellX + DirDx(tankPath.firstDir);
+        int ny = self.cellY + DirDy(tankPath.firstDir);
+        float aimDeg = tankPath.nextIsBrick
+            ? BearingDegrees(self.pos, Tank::CellCenter(nx, ny))
+            : AngleDegrees(DirAngle(tankPath.firstDir));
+        oss << "move=" << DirName(tankPath.firstDir) << " aim=" << std::fixed << std::setprecision(1)
+            << aimDeg << " shoot=" << (tankPath.nextIsBrick ? "true" : "false") << skillSuffix
+            << "  (shortest to enemy tank, " << tankPath.steps << " steps, "
+            << (tankPath.nextIsBrick ? "dig brick ahead" : "open next cell") << ")\n";
     } else {
         oss << "no route available, keep moving to open space\n";
     }
@@ -578,51 +601,72 @@ AiDecision ModelAi::Decide(const Game& game, int selfId, float dt) {
     bool holding = (actionTimer_ <= 0.0f);
     if (holding) out.reason = active_.reason + " [executor]";
 
-    // ---------- 6. 反射层：能直射敌人/敌方基地时，立刻转向并开火 ----------
-    // 模型负责“去哪、打谁”的战略，这里补上即时交火反射，抵消网络延迟。
+    // ---------- 6. 反射层：360° 瞄准可直射的敌人/敌方基地，并保留模型的移动指令 ----------
+    // 模型负责“去哪、打谁”的战略，这里补上即时交火反射，抵消网络延迟；移动与瞄准互相独立。
     const Tank& self = game.GetTank(selfId);
     if (self.alive) {
-        Direction fireDir = self.dir;
+        float fireAngle = 0.0f;
         RayKind fireKind = RayKind::Clear;
-        if (FindBestShot(game, selfId, fireDir, fireKind)) {
-            out.hasMove = (fireDir != self.dir);
-            out.moveDir = fireDir;
+        if (FindBestShotAngle(game, selfId, fireAngle, fireKind)) {
+            out.hasAim = true;
+            out.aimAngle = fireAngle;
             out.shoot = true;
+            // 保留 out.hasMove / out.moveDir：边移动边打
             if (self.skillCooldown <= 0.0f) {
-                out.useSkill = true;
+                bool useful = true;
+                if (self.type == TankType::Chrono) {
+                    useful = (self.hp * 2 <= self.maxHp);   // 回溯只在残血时当作保命
+                }
+                if (useful) out.useSkill = true;
             }
             out.reason = std::string("Reflex: ") +
                          (fireKind == RayKind::EnemyBase ? "enemy base" : "enemy tank") +
-                         " in line " + DirName(fireDir) + " -> face & fire";
+                         " LOS aim=" + std::to_string(static_cast<int>(AngleDegrees(fireAngle))) +
+                         " -> 360 fire";
             return out;
         }
 
-        // 没有可打的敌人时，若正在朝砖墙挖掘，则自动补一发
-        RayHit hit = TraceRay(game, selfId, self.dir);
-        bool digBrick = (hit.kind == RayKind::Brick && out.hasMove && out.moveDir == self.dir);
-        if (!out.shoot && digBrick) {
-            out.shoot = true;
-            out.reason += " [reflex dig]";
+        // 没有清晰射击线时：若模型想往某个方向走，且前方是砖墙，自动瞄准那格并破墙
+        if (out.hasMove) {
+            int fx = self.cellX + DirDx(out.moveDir);
+            int fy = self.cellY + DirDy(out.moveDir);
+            const Map& map = game.GetMap();
+            if (map.InBounds(fx, fy)) {
+                Tile ft = map.Get(fx, fy);
+                if (ft == Tile::Brick) {
+                    out.hasAim = true;
+                    out.aimAngle = BearingRadians(self.pos, Tank::CellCenter(fx, fy));
+                    out.shoot = true;
+                    out.reason += " [reflex aim brick]";
+                } else if (!out.hasAim) {
+                    out.hasAim = true;
+                    out.aimAngle = DirAngle(out.moveDir);
+                }
+            }
         }
 
-        // 技能使用护栏：模型可以决定放技能，但执行层避免明显浪费（例如穿甲弹打砖、空放护盾）
+        // 技能使用护栏：模型可以决定放技能，但执行层按坦克类型避免明显浪费
         if (out.useSkill && self.skillCooldown <= 0.0f) {
-            Direction fd = self.dir;
-            RayKind fk = RayKind::Clear;
-            bool hasShot = FindBestShot(game, selfId, fd, fk);
+            float checkAngle = 0.0f;
+            RayKind checkKind = RayKind::Clear;
+            const bool hasShot = FindBestShotAngle(game, selfId, checkAngle, checkKind);
             const Tank& enemy = game.GetTank(1 - selfId);
-            int enemyDist = std::abs(enemy.cellX - self.cellX) + std::abs(enemy.cellY - self.cellY);
+            const int enemyDist = std::abs(enemy.cellX - self.cellX) +
+                                  std::abs(enemy.cellY - self.cellY);
+            const bool lowHp = self.hp * 2 <= self.maxHp;
             bool keep = true;
             switch (self.type) {
-                case TankType::Artillery:
-                    keep = hasShot;   // 穿甲弹只打坦克/基地
-                    break;
                 case TankType::Striker:
-                case TankType::Guardian:
                     keep = hasShot || (enemy.alive && enemyDist <= 6);
                     break;
-                case TankType::Scout:
-                    keep = !self.moving;
+                case TankType::Bulwark:
+                    keep = hasShot || (enemy.alive && enemyDist <= 6) || lowHp;
+                    break;
+                case TankType::Prism:
+                    keep = hasShot;   // 激光只在有清晰目标时放
+                    break;
+                case TankType::Chrono:
+                    keep = enemy.alive && lowHp;
                     break;
                 default:
                     break;

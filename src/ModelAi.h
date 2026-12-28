@@ -11,9 +11,9 @@ namespace tb {
 class RuleAi;
 
 // 大模型 AI：实现 IAiController。
-// - 把战场状态压缩成文本快照，异步调用 OpenAI 兼容的 /chat/completions 接口；
-// - 模型返回 JSON 指令 {"move","shoot","reason"}，Game 主循环完全不用感知网络逻辑；
-// - 网络超时 / 解析失败时自动退回 RuleAi，保证游戏不会卡死。
+// - 把战场状态压缩成文本快照（含 360° 方位、遮挡、格子血量与技能状态），异步调用 OpenAI 兼容的 /chat/completions 接口；
+// - 模型返回 JSON 指令 {"move","aim","shoot","skill","reason"}，Game 主循环完全不用感知网络逻辑；
+// - 反射层保留模型移动指令的同时自动 360° 瞄准开火；网络超时 / 解析失败时自动退回 RuleAi，保证游戏不会卡死。
 class ModelAi : public IAiController {
 public:
     ModelAi(std::string name, int selfId, ModelConfig config, std::string fallbackName);

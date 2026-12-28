@@ -6,6 +6,7 @@
 #include "raylib.h"
 
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -76,8 +77,9 @@ int RunRuleSelfTest(TankType blueType, TankType redType) {
     std::printf("bricks destroyed: %d\n", game.GetMap().BricksDestroyed());
     for (int i = 0; i < 2; ++i) {
         const Tank& t = game.GetTank(i);
-        std::printf("tank %d (%s / %s): hp=%d shots=%d hits=%d alive=%d decisions=%d\n",
-                    i, TeamName(t.team), game.GetAiName(i).c_str(), t.hp, t.shotsFired, t.hits,
+        std::printf("tank %d (%s / %s / %s): hp=%d/%d shots=%d hits=%d alive=%d decisions=%d\n",
+                    i, TeamName(t.team), TankTypeName(t.type), game.GetAiName(i).c_str(),
+                    t.hp, t.maxHp, t.shotsFired, t.hits,
                     t.alive ? 1 : 0, game.GetDecisionCount(i));
     }
     std::printf("log: %s\n", game.GetLogger().FilePath().c_str());
@@ -138,24 +140,28 @@ int RunModelSelfTest(const ModelConfig& cfg, int maxSeconds, GameMode mode,
     std::printf("elapsed: %.2f s  steps=%d\n", game.GetElapsed(), steps);
     for (int i = 0; i < 2; ++i) {
         const Tank& t = game.GetTank(i);
-        std::printf("tank %d (%s / %s): hp=%d shots=%d hits=%d alive=%d decisions=%d\n",
-                    i, TeamName(t.team), game.GetAiName(i).c_str(), t.hp, t.shotsFired, t.hits,
+        std::printf("tank %d (%s / %s / %s): hp=%d/%d shots=%d hits=%d alive=%d decisions=%d\n",
+                    i, TeamName(t.team), TankTypeName(t.type), game.GetAiName(i).c_str(),
+                    t.hp, t.maxHp, t.shotsFired, t.hits,
                     t.alive ? 1 : 0, game.GetDecisionCount(i));
     }
     const AiDecision& lastBlue = game.GetLastDecision(0);
-    std::printf("last blue decision: source=%s move=%s shoot=%d reason=\"%s\"\n",
+    std::printf("last blue decision: source=%s move=%s aim=%d shoot=%d skill=%d reason=\"%s\"\n",
                 lastBlue.source.c_str(), lastBlue.hasMove ? DirName(lastBlue.moveDir) : "None",
-                lastBlue.shoot ? 1 : 0, lastBlue.reason.c_str());
+                static_cast<int>(AngleDegrees(lastBlue.aimAngle)),
+                lastBlue.shoot ? 1 : 0, lastBlue.useSkill ? 1 : 0, lastBlue.reason.c_str());
     std::printf("log: %s\n", game.GetLogger().FilePath().c_str());
     std::printf("====================================================\n");
 
     return game.GetResult() == GameResult::Running ? 1 : 0;
 }
 
-// 反弹自测：内部钢墙 (4,10) 把子弹反弹向左；边界钢墙只吸收、不反弹，子弹应在边界处消失。
+// 反弹自测（B 方案 + 最多 5 次反弹）：
+// 从 (2,10) 向右发射，依次撞内部钢墙 (4,10) 与左边界钢墙 (0,10) 来回弹射，
+// 共 5 次方向翻转（dir.x 符号变化），第 6 次撞钢墙时被吸收消失。
 int RunBounceSelfTest() {
     Game game(GameMode::RuleVsRule, "logs");
-    if (!game.DebugSpawnBullet(2, 10, Direction::Right, 0)) {
+    if (!game.DebugSpawnBullet(2, 10, Vec2{1.0f, 0.0f}, 0)) {
         std::printf("BOUNCE TEST FAIL: cannot spawn bullet\n");
         return 1;
     }
@@ -168,35 +174,39 @@ int RunBounceSelfTest() {
     };
 
     int bounced = 0;
-    Direction lastDir = Direction::Right;
+    int lastSign = 1;
     bool sawLeft = false;
+    bool sawRightAfterLeft = false;
     bool stopped = false;
 
-    for (int i = 0; i < 240; ++i) {
+    for (int i = 0; i < 600; ++i) {
         game.DebugStepBullets(1.0f / 60.0f);
         const Bullet* b = findBullet();
         if (!b) {
             stopped = true;
             break;
         }
-        if (b->dir != lastDir) {
-            lastDir = b->dir;
+        int sign = (b->dir.x >= 0.0f) ? 1 : -1;
+        if (sign != lastSign) {
+            lastSign = sign;
             ++bounced;
-            if (lastDir == Direction::Left) sawLeft = true;
+            if (sign < 0) sawLeft = true;
+            if (sign > 0 && sawLeft) sawRightAfterLeft = true;
         }
     }
 
-    const bool ok = sawLeft && bounced == 1 && stopped;
-    std::printf("=== Bounce selftest ===\n");
-    std::printf("bounced=%d sawLeft=%d stoppedAtEdge=%d\n",
-                bounced, sawLeft ? 1 : 0, stopped ? 1 : 0);
+    const bool ok = sawLeft && sawRightAfterLeft && bounced == BULLET_MAX_BOUNCES && stopped;
+    std::printf("=== Bounce selftest (B: border reflects, max %d bounces) ===\n", BULLET_MAX_BOUNCES);
+    std::printf("bounced=%d (expected %d) sawLeft=%d sawRightAfterLeft=%d stopped=%d\n",
+                bounced, BULLET_MAX_BOUNCES, sawLeft ? 1 : 0,
+                sawRightAfterLeft ? 1 : 0, stopped ? 1 : 0);
     std::printf("log: %s\n", game.GetLogger().FilePath().c_str());
     std::printf("%s\n", ok ? "BOUNCE TEST PASS" : "BOUNCE TEST FAIL");
-    std::printf("=======================\n");
+    std::printf("==========================================================\n");
     return ok ? 0 : 1;
 }
 
-PlayerInput ReadPlayerInput() {
+PlayerInput ReadPlayerInput(const Game& game) {
     PlayerInput input;
     if (IsKeyDown(KEY_UP) || IsKeyDown(KEY_W)) {
         input.hasMove = true;
@@ -211,8 +221,17 @@ PlayerInput ReadPlayerInput() {
         input.hasMove = true;
         input.moveDir = Direction::Left;
     }
-    input.shoot = IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_J);
-    input.skill = IsKeyPressed(KEY_Q) || IsKeyPressed(KEY_E);
+
+    // 鼠标位置（屏幕坐标）换算到地图世界坐标，再换算成 360° 炮塔角度
+    const Tank& self = game.GetTank(0);
+    Vector2 mouse = GetMousePosition();
+    float mx = mouse.x - MAP_ORIGIN_X;
+    float my = mouse.y - MAP_ORIGIN_Y;
+    input.hasAim = true;
+    input.aimAngle = NormalizeAngle(std::atan2(my - self.pos.y, mx - self.pos.x));
+
+    input.shoot = IsMouseButtonDown(MOUSE_LEFT_BUTTON) || IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_J);
+    input.skill = IsKeyPressed(KEY_Q) || IsKeyPressed(KEY_E) || IsMouseButtonPressed(MOUSE_RIGHT_BUTTON);
     return input;
 }
 
@@ -346,12 +365,12 @@ int main(int argc, char** argv) {
         }
 
         float dt = GetFrameTime();
-        game.Step(dt, ReadPlayerInput());
+        game.Step(dt, ReadPlayerInput(game));
         renderer.Draw(game);
 
         if (gameShot) {
             ++gameShotFrames;
-            if (gameShotFrames >= 240) {
+            if (gameShotFrames >= 90) {
                 TakeScreenshot("gameshot.png");
                 CloseWindow();
                 return 0;
