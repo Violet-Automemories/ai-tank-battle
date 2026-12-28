@@ -1,0 +1,15 @@
+# build output
+build/
+*.exe
+*.dll
+
+# local secrets (API key)
+config/model.json
+
+# logs
+logs/*.log
+
+# editors / OS
+.vs/
+*.user
+Thumbs.db
