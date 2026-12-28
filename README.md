@@ -6,6 +6,16 @@
 
 ![游戏截图：Chrono vs Bulwark，格子血条与镜面壁垒](docs/screenshot.png)
 
+## 游戏规则
+
+- **地图**：25×19 网格、中心对称布局；砖墙可被打碎，钢墙不可破坏，蓝红双方各有一座基地。
+- **胜负条件**：率先击毁**敌方基地**，或把**敌方坦克血量打空**即获胜；双方同时被击毁则判平局。
+- **血量**：用格子表示，一格 = 1 点血。普通子弹命中扣 1 格，折射激光命中扣 2 格；车顶小血条和右侧 HUD 都会同步显示。
+- **普通子弹**：沿炮塔方向 360° 直线飞行，撞到砖墙会打碎砖块并消失；撞到内部钢墙或地图四周边界钢墙时按法线反射（任意角度均可反弹），每颗子弹**最多反弹 5 次**，第 6 次撞钢墙时被吸收。
+- **反弹风险**：反弹后的炮弹不再占用发射者的直射弹名额，但会**误伤任何坦克**（包括发射者自己），所以近距离贴墙开火可能被自己的跳弹打中。
+- **镜头与操作**：炮塔可以独立于车身 360° 旋转，移动中也能瞄准和开火；开始界面用鼠标选择模式、蓝方坦克和红方坦克，进入对局后按固定键位操作（见下方“操作说明”）。
+- **技能**：每辆坦克固定绑定一个主动技能，有独立冷却；HUD 会显示 `READY` / `ACTIVE` / `CD` 状态。
+
 ## 四辆坦克与固定专属技能
 
 每辆坦克固定绑定 **一个** 主动技能（不再从技能池任选），开局前在开始界面选择蓝方与红方坦克：
@@ -63,7 +73,7 @@
   - `--model-duel [秒]`：DeepSeek vs DeepSeek，真实实时对局
   - `--model-info`：检查模型配置是否加载成功（密钥脱敏显示）
 
-## 本版验证记录（2026-12-28）
+## 验证记录
 
 - 构建：`powershell -ExecutionPolicy Bypass -File .\scripts\build.ps1` → `Build OK`（GCC 8.1.0 C++17，无警告）
 - `--bouncetest`：`bounced=5 (expected 5) stopped=1`，日志含 5 条 `[STEEL] ricochet` 与 1 条 `[STEEL] absorbed`（边界 (0,10) 与内部 (4,10) 来回弹射）→ PASS
@@ -71,16 +81,21 @@
 - DeepSeek 端到端：`--model-selftest 25`（Striker vs Striker）3.63s 获胜，剩 2/4 格血；模型返回新的 `aim` 字段并边移动边开火；`--model-selftest 20 --blue-tank 3 --red-tank 2`（DeepSeek Prism vs RuleAI Bulwark）正常完成，模型释放过折射激光（2 格伤害）
 - 截图：`docs/menu.png`、`docs/screenshot.png` 由程序内 `--menu-shot` / `--game-shot` 生成并裁剪到 1152×640
 
-## 模型配置
+## 填入你自己的 DeepSeek API Key
 
-配置文件：`config/model.json`（已加入 `.gitignore`，不会提交到 Git）。可从 `config/model.example.json` 复制后修改：
+> 仓库中**不包含任何真实密钥**。`config/model.json` 已被 `.gitignore` 忽略，只有模板 `config/model.example.json` 会提交。
+
+### 方式一：配置文件（推荐）
+
+1. 复制模板：把 `config/model.example.json` 复制一份并重命名为 `config/model.json`。
+2. 打开 `config/model.json`，把 `"api_key"` 改成你自己的 DeepSeek 密钥：
 
 ```json
 {
   "provider": "DeepSeek",
   "base_url": "https://api.deepseek.com/chat/completions",
   "model": "deepseek-flash",
-  "api_key": "sk-你的密钥",
+  "api_key": "sk-xxxxxxxxxxxxxxxxxxxxxxxx",
   "api_key_env": "DEEPSEEK_API_KEY",
   "timeout_ms": 8000,
   "action_ms": 450,
@@ -92,13 +107,30 @@
 }
 ```
 
-- 也可以用环境变量 `DEEPSEEK_API_KEY` 提供密钥，环境变量优先于配置文件。
+3. 运行 `.\build\TankBattle.exe --model-info`，确认配置加载成功（密钥会脱敏显示，不会明文打印）。
+
+### 方式二：环境变量
+
+不想写进文件时，可以设置环境变量（优先级高于配置文件）：
+
+```powershell
+$env:DEEPSEEK_API_KEY = "sk-你的密钥"
+```
+
+### 注意
+
+- **不要把密钥提交到 Git**：`config/model.json` 已在 `.gitignore` 中，不要执行 `git add -f`。
+- 密钥来自 DeepSeek 开放平台（https://platform.deepseek.com/），没有密钥时仍可以正常游玩模式 1、2（玩家 / 规则 AI），只是模式 3～5 会自动降级为规则 AI。
 - `base_url` 需为 **OpenAI 兼容** 的 `/chat/completions` 接口；如果只填域名或 `/v1`，程序会自动补全。
 - 其他 OpenAI 兼容模型可改 `base_url` / `model`；若服务商不支持 `thinking` 或 `response_format`，把 `disable_thinking` / `json_mode` 设为 `false`。
 
 ## 构建与运行
 
-环境：Windows + VS Code + MinGW-w64 GCC 8.1.0 + Raylib 5.5（位于 `..\third_party\raylib`）。
+环境：Windows + VS Code + MinGW-w64（GCC 8.1 及以上）+ Raylib 5.5。
+
+### 准备 Raylib
+
+构建脚本默认从 `TankBattle` 的**上一级目录**查找 Raylib：`..\third_party\raylib`（需要 `include\raylib.h`、`lib\libraylibdll.a`、`lib\raylib.dll`）。从 GitHub 下载 Raylib 5.5 的 `raylib-5.5_win64_mingw-w64.zip` 解压到该目录，或修改 `scripts/build.ps1` 里的 `$raylib` 路径指向你自己的 Raylib 位置；如果编译器不在 `E:\VSCode\mingw64\bin`，脚本会自动回退到 PATH 中的 `g++`。
 
 ### 方式一：VS Code
 
@@ -186,6 +218,12 @@ TankBattle/
 8. **大模型异步决策**：`ModelAi::Decide` 每帧非阻塞轮询 `shared_ptr<RequestState> + mutex`；HTTP 在 detached 线程中执行；流水线抓取快照；超时/非 200/非法 JSON 自动降级 RuleAi。
 9. **反射层**：模型指令执行期间，若 `FindBestShotAngle` 找到清晰射线，则覆盖 `aim/shoot` 但保留 `move`，实现低延迟边移动边射击；前进方向是砖墙时自动瞄准砖块破墙；技能使用按类型护栏过滤。
 10. **日志与自测**：所有关键事件带时间戳落盘；`--selftest` 可 16 组坦克组合无窗口跑完整局；`--bouncetest` 验证 5 次反弹；`--model-selftest` / `--model-duel` 可真实请求模型做端到端回归。
+
+## 版本演进
+
+- **v1 基础版**：C++17 + Raylib 的最小可玩坦克大战——25×19 网格地图、玩家 vs 规则 AI、车身移动与炮塔瞄准分离、普通子弹与可破坏砖墙、钢墙固定反弹、蓝红基地与胜负判定、无窗口自测。
+- **v2 扩展版**：开始界面与鼠标选择模式/坦克；四辆可选坦克（不同血量、速度、射速）与主动技能；接入 DeepSeek 大模型 AI（WinHTTP + 异步请求 + 结构化 JSON 指令 + 超时降级规则 AI）；内部钢墙反弹与战斗日志。
+- **v3 当前版**：每辆坦克固定绑定专属技能（速射 / 镜面壁垒 / 折射激光 / 时间回溯），外形与配色一一对应；360° 独立炮塔，移动中可瞄准开火；子弹在内部钢墙和地图四周边界均可反弹，最多 5 次，第 6 次被吸收；反弹弹不再占用直射弹名额但可误伤；血量改为格子显示（普通弹 1 格、激光 2 格）；规则 AI 与 DeepSeek 协议同步支持 `aim` 角度和技能指令。
 
 ## 已知限制与下一步
 
